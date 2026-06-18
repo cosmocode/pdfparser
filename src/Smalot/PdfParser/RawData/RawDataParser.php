@@ -44,6 +44,7 @@ namespace Smalot\PdfParser\RawData;
 
 use Smalot\PdfParser\Config;
 use Smalot\PdfParser\Exception\EmptyPdfException;
+use Smalot\PdfParser\Exception\MemoryLimitException;
 use Smalot\PdfParser\Exception\MissingPdfHeaderException;
 
 class RawDataParser
@@ -76,8 +77,8 @@ class RawDataParser
         // merge given array with default values
         $this->cfg = array_merge($this->cfg, $cfg);
 
-        $this->filterHelper = new FilterHelper();
         $this->config = $config ?: new Config();
+        $this->filterHelper = new FilterHelper($this->config);
     }
 
     /**
@@ -93,6 +94,10 @@ class RawDataParser
      */
     protected function decodeStream(string $pdfData, array $xref, array $sdic, string $stream): array
     {
+        // bail out before starting a potentially large decode if we
+        // are already close to the configured memory limit.
+        $this->config->checkMemoryUsage();
+
         // get stream length and filters
         $slength = \strlen($stream);
         if ($slength <= 0) {
@@ -131,7 +136,11 @@ class RawDataParser
         foreach ($filters as $filter) {
             if (\in_array($filter, $this->filterHelper->getAvailableFilters(), true)) {
                 try {
-                    $stream = $this->filterHelper->decodeFilter($filter, $stream, $this->config->getDecodeMemoryLimit());
+                    $stream = $this->filterHelper->decodeFilter($filter, $stream);
+                } catch (MemoryLimitException $e) {
+                    // A memory abort must never be swallowed by the filter error
+                    // handling below; propagate it so the caller can react.
+                    throw $e;
                 } catch (\Exception $e) {
                     $emsg = $e->getMessage();
                     if ((('~' == $emsg[0]) && !$this->cfg['ignore_missing_filter_decoders'])
@@ -351,6 +360,7 @@ class RawDataParser
                 $prev_row = array_fill(0, $rowlen, 0);
                 // for each row apply PNG unpredictor
                 foreach ($sdata as $k => $row) {
+                    $this->config->checkMemoryUsage();
                     // initialize new row
                     $ddata[$k] = [];
                     // get PNG predictor value
@@ -569,6 +579,7 @@ class RawDataParser
         $i = 0; // object main index
         $header = null;
         do {
+            $this->config->checkMemoryUsage();
             $oldOffset = $offset;
             // get element
             $element = $this->getRawObject($pdfData, $offset, null != $header ? $header[1] : null);

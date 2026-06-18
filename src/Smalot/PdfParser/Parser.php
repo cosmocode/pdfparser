@@ -127,6 +127,7 @@ class Parser
         // transient structure - the full raw object array - is never held,
         // which markedly lowers peak memory on large documents.
         foreach ($this->rawDataParser->getObjectsStream($pdfData, $xref) as $id => $structure) {
+            $this->config->checkMemoryUsage();
             $this->parseObject($id, $structure, $document);
         }
 

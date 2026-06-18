@@ -38,6 +38,7 @@ namespace PHPUnitTests\Integration;
 use PHPUnitTests\TestCase;
 use Smalot\PdfParser\Config;
 use Smalot\PdfParser\Document;
+use Smalot\PdfParser\Exception\MemoryLimitException;
 use Smalot\PdfParser\Parser;
 use Smalot\PdfParser\XObject\Image;
 
@@ -84,6 +85,43 @@ class ParserTest extends TestCase
                 }
             }
         }
+    }
+
+    /**
+     * The memory guard must abort parsing with a catchable MemoryLimitException
+     * once usage reaches the configured headroom, instead of running into an
+     * uncatchable out-of-memory fatal error.
+     *
+     * @see https://github.com/smalot/pdfparser/issues/305
+     */
+    public function testMemoryGuardAbortsParsing(): void
+    {
+        $config = new Config();
+        // 100% headroom means the threshold is 0, so any usage aborts
+        // immediately and the very first checkpoint during parsing must throw.
+        $config->setMemoryLimitHeadroomPercent(100);
+        $parser = new Parser([], $config);
+
+        $this->expectException(MemoryLimitException::class);
+        $this->withMemoryLimit($this->finiteMemoryLimitAboveUsage(), function () use ($parser) {
+            $parser->parseFile($this->rootDir.'/samples/Document1_pdfcreator.pdf');
+        });
+    }
+
+    /**
+     * With a generous limit the guard stays out of the way and parsing succeeds
+     * as usual.
+     */
+    public function testMemoryGuardDoesNotInterfereWithNormalParsing(): void
+    {
+        $config = new Config();
+        $config->setMemoryLimitHeadroomPercent(1);
+        $parser = new Parser([], $config);
+
+        $this->withMemoryLimit($this->finiteMemoryLimitAboveUsage(), function () use ($parser) {
+            $document = $parser->parseFile($this->rootDir.'/samples/Document1_pdfcreator.pdf');
+            $this->assertNotSame('', $document->getText());
+        });
     }
 
     /**

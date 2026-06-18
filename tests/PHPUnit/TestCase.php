@@ -71,4 +71,29 @@ abstract class TestCase extends PHPTestCase
     {
         return new Parser([], $config);
     }
+
+    /**
+     * Run $fn with the PHP `memory_limit` temporarily set to $value, restoring
+     * the previous setting afterwards (even if $fn throws).
+     */
+    protected function withMemoryLimit(string $value, callable $fn): void
+    {
+        $previous = \ini_get('memory_limit');
+        \ini_set('memory_limit', $value);
+        try {
+            $fn();
+        } finally {
+            \ini_set('memory_limit', $previous);
+        }
+    }
+
+    /**
+     * A finite `memory_limit` value (in bytes, as a string) comfortably above
+     * the current usage, so the memory guard has a finite ceiling to work with.
+     * PHP refuses to lower the limit below what is already allocated.
+     */
+    protected function finiteMemoryLimitAboveUsage(): string
+    {
+        return (string) (memory_get_usage(true) + 256 * 1024 * 1024);
+    }
 }
