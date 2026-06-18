@@ -334,54 +334,77 @@ class RawDataParser
 
         // decode data
         if ($valid_crs && isset($xrefcrs[1][3][0])) {
-            if (null !== $predictor) {
-                // number of bytes in a row
-                $rowlen = ($columns + 1);
-                // convert the stream into an array of integers
-                /** @var array<int> */
-                $sdata = unpack('C*', $xrefcrs[1][3][0]);
-                // TODO: Handle the case when unpack returns false
+            // The decoded cross-reference stream is processed one row at a
+            // time, directly from the binary string, so we never materialize
+            // the whole thing as a per-byte integer array (the former
+            // `unpack('C*', ...)` plus `array_chunk()`/`$ddata`), which on a
+            // large xref stream was a multi-MB transient spike. Only the
+            // previous decoded row is kept for the PNG un-predictor, and each
+            // decoded row is folded straight into the xref table.
+            $streamData = $xrefcrs[1][3][0];
+            $streamLength = \strlen($streamData);
 
-                // split the rows
-                $sdata = array_chunk($sdata, $rowlen);
+            // number of bytes in a row
+            $rowlen = null !== $predictor ? ($columns + 1) : array_sum($wb);
 
-                // initialize decoded array
-                $ddata = [];
-                // initialize first row with zeros
-                $prev_row = array_fill(0, $rowlen, 0);
-                // for each row apply PNG unpredictor
-                foreach ($sdata as $k => $row) {
-                    // initialize new row
-                    $ddata[$k] = [];
-                    // get PNG predictor value
-                    $predictor = (10 + $row[0]);
+            // number of rows; matches the former array_chunk() which keeps a
+            // trailing partial row when the length is not an exact multiple
+            $numRows = $rowlen > 0 ? (int) ceil($streamLength / $rowlen) : 0;
+
+            // xref-fill bookkeeping
+            if (isset($index_blocks)) {
+                // load the first object number of the first /Index entry
+                $obj_num = $index_blocks[0][0];
+            } else {
+                $obj_num = 0;
+            }
+
+            // first row's "above" neighbour is all zeros (PNG predictor only)
+            $prev_row = null !== $predictor ? array_fill(0, $rowlen, 0) : [];
+
+            for ($k = 0; $k < $numRows; ++$k) {
+                $rowStart = $k * $rowlen;
+                // bytes actually present in this row (< $rowlen for a trailing
+                // partial row); missing bytes behave as 0, as they did when the
+                // former array_chunk() produced a short final row
+                $rowBytes = min($rowlen, $streamLength - $rowStart);
+
+                if (null !== $predictor) {
+                    // get PNG predictor value from the leading filter byte
+                    $rowPredictor = 10 + ($rowBytes > 0 ? \ord($streamData[$rowStart]) : 0);
+                    // decoded row (0-indexed, $columns entries)
+                    $row = [];
                     // for each byte on the row
                     for ($i = 1; $i <= $columns; ++$i) {
                         // new index
                         $j = ($i - 1);
+                        // raw current byte
+                        $cur = ($i < $rowBytes) ? \ord($streamData[$rowStart + $i]) : 0;
                         $row_up = $prev_row[$j];
                         if (1 == $i) {
                             $row_left = 0;
                             $row_upleft = 0;
                         } else {
-                            $row_left = $row[$i - 1];
+                            // NB: the left neighbour is read from the *raw* row,
+                            // matching the original implementation exactly
+                            $row_left = ($i - 1 < $rowBytes) ? \ord($streamData[$rowStart + $i - 1]) : 0;
                             $row_upleft = $prev_row[$j - 1];
                         }
-                        switch ($predictor) {
+                        switch ($rowPredictor) {
                             case 10:  // PNG prediction (on encoding, PNG None on all rows)
-                                $ddata[$k][$j] = $row[$i];
+                                $row[$j] = $cur;
                                 break;
 
                             case 11:  // PNG prediction (on encoding, PNG Sub on all rows)
-                                $ddata[$k][$j] = (($row[$i] + $row_left) & 0xFF);
+                                $row[$j] = (($cur + $row_left) & 0xFF);
                                 break;
 
                             case 12:  // PNG prediction (on encoding, PNG Up on all rows)
-                                $ddata[$k][$j] = (($row[$i] + $row_up) & 0xFF);
+                                $row[$j] = (($cur + $row_up) & 0xFF);
                                 break;
 
                             case 13:  // PNG prediction (on encoding, PNG Average on all rows)
-                                $ddata[$k][$j] = (($row[$i] + (($row_left + $row_up) / 2)) & 0xFF);
+                                $row[$j] = (($cur + (($row_left + $row_up) / 2)) & 0xFF);
                                 break;
 
                             case 14:  // PNG prediction (on encoding, PNG Paeth on all rows)
@@ -395,49 +418,37 @@ class RawDataParser
                                 // return minimum distance
                                 switch ($pmin) {
                                     case $pa:
-                                        $ddata[$k][$j] = (($row[$i] + $row_left) & 0xFF);
+                                        $row[$j] = (($cur + $row_left) & 0xFF);
                                         break;
 
                                     case $pb:
-                                        $ddata[$k][$j] = (($row[$i] + $row_up) & 0xFF);
+                                        $row[$j] = (($cur + $row_up) & 0xFF);
                                         break;
 
                                     case $pc:
-                                        $ddata[$k][$j] = (($row[$i] + $row_upleft) & 0xFF);
+                                        $row[$j] = (($cur + $row_upleft) & 0xFF);
                                         break;
                                 }
                                 break;
 
                             default:  // PNG prediction (on encoding, PNG optimum)
-                                throw new \Exception('Unknown PNG predictor: '.$predictor);
+                                throw new \Exception('Unknown PNG predictor: '.$rowPredictor);
                         }
                     }
-                    $prev_row = $ddata[$k];
-                } // end for each row
-                // complete decoding
-            } else {
-                // number of bytes in a row
-                $rowlen = array_sum($wb);
-                if (0 < $rowlen) {
-                    // convert the stream into an array of integers
-                    $sdata = unpack('C*', $xrefcrs[1][3][0]);
-                    // split the rows
-                    $ddata = array_chunk($sdata, $rowlen);
+                    $prev_row = $row;
                 } else {
-                    // if the row length is zero, $ddata should be an empty array as well
-                    $ddata = [];
+                    // no predictor: the decoded row is just the raw bytes
+                    $row = [];
+                    for ($i = 0; $i < $rowBytes; ++$i) {
+                        $row[$i] = \ord($streamData[$rowStart + $i]);
+                    }
                 }
-            }
 
-            $sdata = [];
-
-            // for every row
-            foreach ($ddata as $k => $row) {
-                // initialize new row
-                $sdata[$k] = [0, 0, 0];
+                // combine the W-width fields into [type, offset, generation]
+                $sdata = [0, 0, 0];
                 if (0 == $wb[0]) {
                     // default type field
-                    $sdata[$k][0] = 1;
+                    $sdata[0] = 1;
                 }
                 $i = 0; // count bytes in the row
                 // for every column
@@ -445,39 +456,31 @@ class RawDataParser
                     // for every byte on the column
                     for ($b = 0; $b < $wb[$c]; ++$b) {
                         if (isset($row[$i])) {
-                            $sdata[$k][$c] += ($row[$i] << (($wb[$c] - 1 - $b) * 8));
+                            $sdata[$c] += ($row[$i] << (($wb[$c] - 1 - $b) * 8));
                         }
                         ++$i;
                     }
                 }
-            }
 
-            // fill xref
-            if (isset($index_blocks)) {
-                // load the first object number of the first /Index entry
-                $obj_num = $index_blocks[0][0];
-            } else {
-                $obj_num = 0;
-            }
-            foreach ($sdata as $k => $row) {
-                switch ($row[0]) {
+                // fill xref
+                switch ($sdata[0]) {
                     case 0:  // (f) linked list of free objects
                         break;
 
                     case 1:  // (n) objects that are in use but are not compressed
                         // create unique object index: [object number]_[generation number]
-                        $index = $obj_num.'_'.$row[2];
+                        $index = $obj_num.'_'.$sdata[2];
                         // check if object already exist
                         if (!isset($xref['xref'][$index])) {
                             // store object offset position
-                            $xref['xref'][$index] = $row[1];
+                            $xref['xref'][$index] = $sdata[1];
                         }
                         break;
 
                     case 2:  // compressed objects
-                        // $row[1] = object number of the object stream in which this object is stored
-                        // $row[2] = index of this object within the object stream
-                        $index = $row[1].'_0_'.$row[2];
+                        // $sdata[1] = object number of the object stream in which this object is stored
+                        // $sdata[2] = index of this object within the object stream
+                        $index = $sdata[1].'_0_'.$sdata[2];
                         $xref['xref'][$index] = -1;
                         break;
 
@@ -500,7 +503,7 @@ class RawDataParser
                         }
                     }
                 }
-            }
+            } // end for each row
         } // end decoding data
         if (isset($prevxref)) {
             // get previous xref

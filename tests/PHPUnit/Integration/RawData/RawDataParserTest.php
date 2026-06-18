@@ -155,6 +155,60 @@ class RawDataParserTest extends TestCase
         $this->assertStringContainsString('Ημερήσια έκθεση επιδημιολογικής', $pages[0]->getText());
     }
 
+    /**
+     * Guards the row-by-row cross-reference stream decoder against
+     * regressions. Issue18.pdf uses a PNG-predicted xref stream that contains
+     * type-1 (in-use) and type-2 (compressed) entries spread across multiple
+     * /Index sub-sections, so the decoded offset table is a precise fingerprint
+     * of the predictor + field-width handling.
+     */
+    public function testDecodeXrefStreamProducesExpectedOffsets(): void
+    {
+        $filename = $this->rootDir.'/samples/bugs/Issue18.pdf';
+
+        $xref = $this->fixture->exposeGetXrefData(file_get_contents($filename));
+
+        $this->assertSame([
+            '19_0' => 16,
+            '20_0' => 619,
+            '21_0' => 756,
+            '22_0' => 1076,
+            '23_0' => 1439,
+            '24_0' => 1658,
+            '25_0' => 116,
+            '24_0_0' => -1,
+            '24_0_1' => -1,
+            '24_0_2' => -1,
+            '24_0_3' => -1,
+            '24_0_4' => -1,
+            '24_0_5' => -1,
+            '24_0_6' => -1,
+            '24_0_7' => -1,
+            '24_0_8' => -1,
+            '24_0_9' => -1,
+            '24_0_10' => -1,
+            '37_0' => 453,
+            '1_0' => 3189,
+            '2_0' => 3923,
+            '3_0' => 4300,
+            '4_0' => 7679,
+            '5_0' => 7821,
+            '6_0' => 8036,
+            '1_0_0' => -1,
+            '1_0_1' => -1,
+            '1_0_2' => -1,
+            '1_0_3' => -1,
+            '2_0_0' => -1,
+            '2_0_1' => -1,
+            '2_0_2' => -1,
+            '2_0_3' => -1,
+            '2_0_4' => -1,
+            '2_0_5' => -1,
+            '4_0_0' => -1,
+            '5_0_0' => -1,
+        ], $xref['xref']);
+    }
+
     public function testDecodeObjectHeaderIssue405(): void
     {
         $filename = $this->rootDir.'/samples/bugs/Issue405.pdf';
