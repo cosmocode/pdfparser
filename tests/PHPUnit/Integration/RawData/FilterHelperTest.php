@@ -36,6 +36,8 @@
 namespace PHPUnitTests\Integration\RawData;
 
 use PHPUnitTests\TestCase;
+use Smalot\PdfParser\Config;
+use Smalot\PdfParser\Exception\MemoryLimitException;
 use Smalot\PdfParser\Parser;
 use Smalot\PdfParser\RawData\FilterHelper;
 
@@ -148,6 +150,100 @@ class FilterHelperTest extends TestCase
     {
         $result = $this->fixture->decodeFilter('a string '.rand(), 'something');
         $this->assertEquals('something', $result);
+    }
+
+    /**
+     * A single oversized FlateDecode stream must abort with a
+     * MemoryLimitException instead of being decoded (and risking an
+     * out-of-memory fatal) when the memory guard is enabled.
+     */
+    public function testDecodeFilterFlateDecodeAbortsOnInsufficientHeadroom(): void
+    {
+        $config = new Config();
+        // 100% headroom => zero budget for any real output.
+        $config->setMemoryLimitHeadroomPercent(100);
+        $filterHelper = new FilterHelper($config);
+
+        $compressed = gzcompress(str_repeat('A', 100000), 9);
+
+        $this->expectException(MemoryLimitException::class);
+        $this->withMemoryLimit($this->finiteMemoryLimitAboveUsage(), function () use ($filterHelper, $compressed) {
+            $filterHelper->decodeFilter('FlateDecode', $compressed);
+        });
+    }
+
+    /**
+     * An explicit setDecodeMemoryLimit() that a stream exceeds must also abort
+     * with a MemoryLimitException rather than silently returning a truncated,
+     * partially-decoded result - even with the memory guard disabled.
+     */
+    public function testDecodeFilterFlateDecodeAbortsWhenDecodeMemoryLimitExceeded(): void
+    {
+        $config = new Config();
+        // Guard disabled; only a fixed per-stream decode cap is set.
+        $config->setDecodeMemoryLimit(1000);
+        $filterHelper = new FilterHelper($config);
+
+        $compressed = gzcompress(str_repeat('Hello world. ', 10000), 9); // ~130 KB out
+
+        $this->expectException(MemoryLimitException::class);
+        $filterHelper->decodeFilter('FlateDecode', $compressed);
+    }
+
+    /**
+     * With ample headroom a normal stream still decodes correctly and is not
+     * misreported as a memory problem.
+     */
+    public function testDecodeFilterFlateDecodeSucceedsWithAmpleHeadroom(): void
+    {
+        $config = new Config();
+        $config->setMemoryLimitHeadroomPercent(1);
+        $filterHelper = new FilterHelper($config);
+
+        $compressed = gzcompress('Compress me', 9);
+
+        $this->withMemoryLimit($this->finiteMemoryLimitAboveUsage(), function () use ($filterHelper, $compressed) {
+            $this->assertEquals('Compress me', $filterHelper->decodeFilter('FlateDecode', $compressed));
+        });
+    }
+
+    /**
+     * A genuinely corrupt (but small) stream must still raise the regular
+     * "invalid data" error even when the memory guard is enabled, i.e. it must
+     * not be misclassified as a memory problem.
+     */
+    public function testDecodeFilterFlateDecodeCorruptStreamIsNotReportedAsMemoryWithGuardOn(): void
+    {
+        $config = new Config();
+        $config->setMemoryLimitHeadroomPercent(1);
+        $filterHelper = new FilterHelper($config);
+
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage('decodeFilterFlateDecode: invalid data');
+        $this->withMemoryLimit($this->finiteMemoryLimitAboveUsage(), function () use ($filterHelper) {
+            $filterHelper->decodeFilter('FlateDecode', 'this is not deflate data');
+        });
+    }
+
+    /**
+     * The pure-PHP RunLengthDecode decoder is interruptible: a stream that
+     * expands past the available headroom must abort with a
+     * MemoryLimitException from within its decoding loop.
+     */
+    public function testDecodeFilterRunLengthDecodeAbortsOnInsufficientHeadroom(): void
+    {
+        $config = new Config();
+        $config->setMemoryLimitHeadroomPercent(100);
+        $filterHelper = new FilterHelper($config);
+
+        // Many "repeat the next byte 128 times" blocks => large expansion, and
+        // enough loop iterations to cross the throttled memory check.
+        $runLength = str_repeat(\chr(129).'A', 100000);
+
+        $this->expectException(MemoryLimitException::class);
+        $this->withMemoryLimit($this->finiteMemoryLimitAboveUsage(), function () use ($filterHelper, $runLength) {
+            $filterHelper->decodeFilter('RunLengthDecode', $runLength);
+        });
     }
 
     /*

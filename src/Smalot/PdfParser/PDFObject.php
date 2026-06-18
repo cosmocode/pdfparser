@@ -70,7 +70,7 @@ class PDFObject
     protected $content;
 
     /**
-     * @var Config|null
+     * @var Config
      */
     protected $config;
 
@@ -88,7 +88,7 @@ class PDFObject
         $this->document = $document;
         $this->header = $header ?? new Header();
         $this->content = $content;
-        $this->config = $config;
+        $this->config = $config ?? new Config();
     }
 
     public function init()
@@ -105,7 +105,7 @@ class PDFObject
         return $this->header;
     }
 
-    public function getConfig(): ?Config
+    public function getConfig(): Config
     {
         return $this->config;
     }
@@ -710,6 +710,7 @@ class PDFObject
         self::$recursionStack[] = $this->getUniqueId();
 
         foreach ($sections as $section) {
+            $this->config->checkMemoryUsage();
             $commands = $this->getCommandsText($section);
             foreach ($commands as $command) {
                 switch ($command[self::OPERATOR]) {

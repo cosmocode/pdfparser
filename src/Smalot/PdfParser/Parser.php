@@ -115,6 +115,7 @@ class Parser
         $this->objects = [];
 
         foreach ($data as $id => $structure) {
+            $this->config->checkMemoryUsage();
             $this->parseObject($id, $structure, $document);
             unset($data[$id]);
         }
